@@ -17,12 +17,12 @@ FileSpin is a B2B Digital Asset Management (DAM) platform with AI capabilities i
 
 ## Credentials
 
-This node uses **OAuth2** to connect to your FileSpin account.
+This node uses **OAuth2** to connect to your FileSpin account. You will need a **Client ID** and **Client Secret** — contact [FileSpin](https://filespin.io) to obtain your credentials.
 
 1. Add a **FileSpin** node to your workflow
 2. Click **Create New Credential**
-3. Select your **Environment** (Production or Development)
-4. Enter your **Client ID** and **Client Secret** (provided by FileSpin)
+3. Select your **Environment** (Production or Staging)
+4. Enter your **Client ID** and **Client Secret**
 5. Click **Sign in with FileSpin** to authorize
 
 ## Operations
