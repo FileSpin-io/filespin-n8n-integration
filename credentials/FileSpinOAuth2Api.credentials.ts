@@ -2,8 +2,9 @@
  * FileSpin OAuth2 Credentials for n8n
  * ====================================
  *
- * Same OAuth2 Authorization Code flow as Make.com and Zapier integrations.
- * Users select their FileSpin environment and authenticate via OAuth2.
+ * OAuth2 Authorization Code flow for FileSpin API.
+ * Users must request their Client ID and Client Secret from FileSpin
+ * before setting up this credential.
  */
 
 import {
@@ -31,6 +32,23 @@ export class FileSpinOAuth2Api implements ICredentialType {
       description: 'Select your FileSpin environment',
     },
     {
+      displayName: 'Client ID',
+      name: 'clientId',
+      type: 'string',
+      default: '',
+      required: true,
+      description: 'OAuth2 Client ID provided by FileSpin. Contact FileSpin to obtain your credentials.',
+    },
+    {
+      displayName: 'Client Secret',
+      name: 'clientSecret',
+      type: 'string',
+      typeOptions: { password: true },
+      default: '',
+      required: true,
+      description: 'OAuth2 Client Secret provided by FileSpin. Contact FileSpin to obtain your credentials.',
+    },
+    {
       displayName: 'Grant Type',
       name: 'grantType',
       type: 'hidden',
@@ -47,18 +65,6 @@ export class FileSpinOAuth2Api implements ICredentialType {
       name: 'accessTokenUrl',
       type: 'hidden',
       default: '=https://{{$self.domain}}/oauth/token',
-    },
-    {
-      displayName: 'Client ID',
-      name: 'clientId',
-      type: 'hidden',
-      default: '=n8n_filespin_production',
-    },
-    {
-      displayName: 'Client Secret',
-      name: 'clientSecret',
-      type: 'hidden',
-      default: '=c_xGTtPfnYhwJI-35kfi2WJWbH7DF97Z41hi7YFi5RXje5reHkjif59TVlfCC34H',
     },
     {
       displayName: 'Scope',
