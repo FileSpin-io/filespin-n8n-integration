@@ -1,0 +1,52 @@
+{
+  "name": "n8n-nodes-filespin",
+  "version": "1.0.17",
+  "description": "n8n community node for FileSpin DAM — upload, tag, search, resize, and share digital assets via OAuth2",
+  "license": "MIT",
+  "author": {
+    "name": "FileSpin",
+    "email": "devops-security@filespin.io",
+    "url": "https://filespin.io"
+  },
+  "homepage": "https://filespin.io",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/FileSpin-io/filespin-n8n-integration.git"
+  },
+  "keywords": [
+    "n8n-community-node-package",
+    "n8n",
+    "filespin",
+    "dam",
+    "digital-asset-management",
+    "image-processing",
+    "media"
+  ],
+  "files": [
+    "dist"
+  ],
+  "main": "dist/nodes/FileSpin/FileSpin.node.js",
+  "scripts": {
+    "build": "tsc && cp nodes/FileSpin/filespin.svg dist/nodes/FileSpin/",
+    "dev": "tsc --watch",
+    "prepublishOnly": "npm run build"
+  },
+  "n8n": {
+    "n8nNodesApiVersion": 1,
+    "credentials": [
+      "dist/credentials/FileSpinOAuth2Api.credentials.js"
+    ],
+    "nodes": [
+      "dist/nodes/FileSpin/FileSpin.node.js",
+      "dist/nodes/FileSpin/FileSpinTrigger.node.js"
+    ]
+  },
+  "peerDependencies": {
+    "n8n-workflow": "*"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "n8n-workflow": "^1.0.0",
+    "typescript": "~5.3.0"
+  }
+}
