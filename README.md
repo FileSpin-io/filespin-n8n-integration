@@ -2,80 +2,106 @@
   <a href="https://filespin.io"><img src="https://cdn.filespin.io/api/v1/assets/ebc7961e53f245ddb5817feabcb438fc/conversions?resize=80,80&format=png" alt="FileSpin" width="80" /></a>
 </p>
 
-# n8n-nodes-filespin
+<h3 align="center">n8n-nodes-filespin</h3>
 
-[FileSpin](https://filespin.io) community node for [n8n](https://n8n.io) — upload, tag, search, resize, and share digital assets via OAuth2.
+<p align="center">
+  <a href="https://www.npmjs.com/package/n8n-nodes-filespin"><img src="https://img.shields.io/npm/v/n8n-nodes-filespin.svg" alt="npm version" /></a>
+  <a href="https://www.npmjs.com/package/n8n-nodes-filespin"><img src="https://img.shields.io/npm/dm/n8n-nodes-filespin.svg" alt="npm downloads" /></a>
+  <a href="https://github.com/FileSpin-io/filespin-n8n-integration/blob/main/LICENSE"><img src="https://img.shields.io/npm/l/n8n-nodes-filespin.svg" alt="license" /></a>
+</p>
 
-FileSpin is a B2B Digital Asset Management (DAM) platform with AI capabilities including auto-tagging, face recognition, background removal, on-demand image transformation, and branded share pages.
+<p align="center">
+  <a href="https://filespin.io">FileSpin</a> community nodes for <a href="https://n8n.io">n8n</a> — upload, tag, search, resize, and share digital assets via OAuth2.
+</p>
+
+---
+
+[FileSpin](https://filespin.io) is a B2B Digital Asset Management (DAM) platform with built-in AI capabilities including auto-tagging, face recognition, background removal, on-demand image transformation, and branded share pages. This package provides two n8n nodes that let you integrate FileSpin into any n8n workflow:
+
+- **FileSpin** — an action node with 17 operations across assets, addons, collections, and sharing.
+- **FileSpin Trigger** — a webhook-based trigger node that reacts to asset lifecycle events in real time.
 
 ## Installation
 
-1. In your n8n instance, go to **Settings > Community Nodes**
-2. Click **Install**
-3. Enter `n8n-nodes-filespin`
-4. Click **Install**
+1. In your n8n instance, go to **Settings > Community Nodes**.
+2. Click **Install a community node**.
+3. Enter `n8n-nodes-filespin` and click **Install**.
 
-## Credentials
+The node will appear in the node palette under **FileSpin**.
 
-This node uses **OAuth2** to connect to your FileSpin account. You will need a **Client ID** and **Client Secret** — contact [FileSpin](https://filespin.io) to obtain your credentials.
+> **Requires:** n8n `>=0.200.0` (self-hosted or n8n Cloud).
 
-1. Add a **FileSpin** node to your workflow
-2. Click **Create New Credential**
-3. Select your **Environment** (Production or Staging)
-4. Enter your **Client ID** and **Client Secret**
-5. Click **Sign in with FileSpin** to authorize
+## Authentication
 
-## Operations
+This node uses **OAuth2**. You will need a **Client ID** and **Client Secret** from your FileSpin account — contact [FileSpin support](https://filespin.io) if you don't have them yet.
 
-### FileSpin Node (Actions)
+| Step | Action |
+|------|--------|
+| 1 | Add a **FileSpin** or **FileSpin Trigger** node to your workflow. |
+| 2 | Click **Create New Credential** and choose **FileSpin OAuth2 API**. |
+| 3 | Select your **Environment** — *Production* or *Staging*. |
+| 4 | Enter your **Client ID** and **Client Secret**. |
+| 5 | Click **Sign in with FileSpin** to complete the OAuth flow. |
+
+The credential is shared across both nodes, so you only need to authorize once.
+
+## Nodes
+
+### FileSpin (Action Node)
 
 | Resource | Operation | Description |
 |----------|-----------|-------------|
 | **Asset** | Upload from URL | Import a file from any public URL |
-| **Asset** | Upload File | Upload a file from a previous workflow step |
-| **Asset** | Get Info | Get complete asset details and metadata |
-| **Asset** | Update Metadata | Add or update custom metadata (Append/Replace) |
-| **Asset** | Generate Marketplace Image | CDN URL for platform-optimized images (Amazon, Shopify, etc.) |
-| **Asset** | Generate Social Media Kit | URLs for all social media platforms at once |
-| **Asset** | Get Download Link | Generate a signed download URL |
-| **Asset** | Search | Search assets by keyword, type, date range, schema |
-| **Addon** | Remove Background | Remove image background (returns new asset or conversion) |
-| **Addon** | Index Faces | Detect and index faces for face search |
-| **Addon** | Get Face Index Status | Check face indexing progress |
-| **Addon** | Get Auto Tags | Retrieve AI-generated labels and tags |
-| **Addon** | Search by Face | Find matching faces across indexed assets |
-| **Collection** | Create | Create a new asset collection |
-| **Collection** | Add Assets | Add assets to an existing collection |
-| **Collection** | Find | Search collections by name |
-| **Share** | Create Share Page | Create a branded share page for external distribution |
+| | Upload File | Upload a file from a previous workflow step |
+| | Get Info | Retrieve complete asset details and metadata |
+| | Update Metadata | Add or replace custom metadata fields |
+| | Generate Marketplace Image | Get a CDN URL optimized for a marketplace (Amazon, Shopify, Walmart, Instagram, etc.) |
+| | Generate Social Media Kit | Get CDN URLs for all major social platforms in one call |
+| | Get Download Link | Generate a signed, time-limited download URL |
+| | Search | Find assets by keyword, file type, date range, or schema criteria |
+| **Addon** | Remove Background | Remove the image background (save as new asset or return conversion) |
+| | Index Faces | Detect and index faces for later face search |
+| | Get Face Index Status | Check progress of face indexing |
+| | Get Auto Tags | Retrieve AI-generated labels and tags |
+| | Search by Face | Find matching faces across all indexed assets |
+| **Collection** | Create | Create a new collection |
+| | Add Assets | Add one or more assets to a collection |
+| | Find | Search collections by keyword |
+| **Share** | Create Share Page | Generate a branded, password-protected share page with download and approval options |
 
-### FileSpin Trigger Node (Webhooks)
+### FileSpin Trigger (Webhook Node)
 
-| Event | Description |
+| Event | Fires when… |
 |-------|-------------|
-| New Asset Uploaded | Fires when a new asset is uploaded |
-| Asset Processing Complete | Fires when asset processing finishes (most useful) |
-| Asset Updated | Fires when asset metadata changes |
-| Asset Deleted | Fires when an asset is moved to trash |
-| Asset Processing Failed | Fires when processing encounters an error |
-| Addon Processing Complete | Fires when an addon (bg removal, face index, etc.) finishes |
+| New Asset Uploaded | A new asset is uploaded to FileSpin |
+| Asset Processing Complete | Asset processing finishes successfully (most commonly used) |
+| Asset Updated | Asset metadata is changed |
+| Asset Deleted | An asset is moved to trash |
+| Asset Processing Failed | Processing encounters an error |
+| Addon Processing Complete | An addon job (background removal, face indexing, etc.) finishes |
 
 ## Example Workflow
 
+Below is a typical automation that auto-tags new assets and publishes marketplace-ready images:
+
 ```
-[FileSpin Trigger: Asset Processed]
-  -> [FileSpin: Get Auto Tags]
-  -> [FileSpin: Update Metadata (append AI tags)]
-  -> [FileSpin: Generate Marketplace Image (Shopify)]
-  -> [Slack: Notify team]
+FileSpin Trigger (Asset Processed)
+  → FileSpin: Get Auto Tags
+  → FileSpin: Update Metadata (append AI tags)
+  → FileSpin: Generate Marketplace Image (Shopify)
+  → Slack: Notify team with image link
 ```
 
 ## Resources
 
-- [FileSpin Documentation](https://developers.filespin.io/api-reference/tools/workflow-integrations/)
+- [FileSpin Workflows Guide](https://developers.filespin.io/guides/workflow-engines)
 - [FileSpin Website](https://filespin.io)
 - [n8n Community Nodes Documentation](https://docs.n8n.io/integrations/community-nodes/)
 
+## Contributing
+
+Contributions, issues, and feature requests are welcome. Feel free to open an issue or submit a pull request on [GitHub](https://github.com/FileSpin-io/filespin-n8n-integration).
+
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE) — Copyright 2026 [FileSpin](https://filespin.io)
