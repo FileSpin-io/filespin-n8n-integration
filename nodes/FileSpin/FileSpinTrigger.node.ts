@@ -14,6 +14,8 @@ import {
   INodeTypeDescription,
 } from 'n8n-workflow';
 
+import { fileSpinBaseUrl, fileSpinRequest } from './GenericFunctions';
+
 export class FileSpinTrigger implements INodeType {
   description: INodeTypeDescription = {
     displayName: 'FileSpin Trigger',
@@ -48,7 +50,7 @@ export class FileSpinTrigger implements INodeType {
         required: true,
         default: 'asset.processed',
         options: [
-          { name: 'New Asset Uploaded',       value: 'asset.created',         description: 'Fires when a new asset is uploaded' },
+          { name: 'New Asset Uploaded',       value: 'asset.created',         description: 'Fires when a new asset is uploaded. Files approved from a file request carry file_request_id and file_request_sender.' },
           { name: 'Asset Processing Complete', value: 'asset.processed',      description: 'Fires when asset finishes processing (most useful)' },
           { name: 'Asset Updated',            value: 'asset.updated',         description: 'Fires when asset metadata is changed' },
           { name: 'Asset Deleted',            value: 'asset.deleted',         description: 'Fires when an asset is moved to trash' },
@@ -69,17 +71,13 @@ export class FileSpinTrigger implements INodeType {
       async create(this: IHookFunctions): Promise<boolean> {
         const webhookUrl = this.getNodeWebhookUrl('default')!;
         const event = this.getNodeParameter('event') as string;
-        const credentials = await this.getCredentials('fileSpinOAuth2Api');
-        const domain = (credentials.domain as string) || 'appdev.filespin.io';
-        const baseUrl = `https://${domain}/api/v1`;
-
-        const oAuth2Options = { tokenType: 'Bearer' };
-        const response = await this.helpers.httpRequestWithAuthentication.call(this, 'fileSpinOAuth2Api', {
+        const baseUrl = await fileSpinBaseUrl(this);
+        const response = await fileSpinRequest.call(this, {
           method: 'POST',
           url: `${baseUrl}/webhooks`,
           body: { url: webhookUrl, events: [event] },
           json: true,
-        }, { oauth2: oAuth2Options });
+        });
 
         // Store the webhook ID for deletion later
         const webhookData = this.getWorkflowStaticData('node');
@@ -93,17 +91,13 @@ export class FileSpinTrigger implements INodeType {
         const webhookId = webhookData.webhookId;
 
         if (webhookId) {
-          const credentials = await this.getCredentials('fileSpinOAuth2Api');
-          const domain = (credentials.domain as string) || 'appdev.filespin.io';
-          const baseUrl = `https://${domain}/api/v1`;
-
+          const baseUrl = await fileSpinBaseUrl(this);
           try {
-            const oAuth2Options = { tokenType: 'Bearer' };
-            await this.helpers.httpRequestWithAuthentication.call(this, 'fileSpinOAuth2Api', {
+            await fileSpinRequest.call(this, {
               method: 'DELETE',
               url: `${baseUrl}/webhooks/${webhookId}`,
               json: true,
-            }, { oauth2: oAuth2Options });
+            });
           } catch (error) {
             // Webhook might already be deleted — ignore
           }
