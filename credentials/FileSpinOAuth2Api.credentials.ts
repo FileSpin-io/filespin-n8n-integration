@@ -26,7 +26,7 @@ export class FileSpinOAuth2Api implements ICredentialType {
       type: 'options',
       options: [
         { name: 'Production',  value: 'app.filespin.io' },
-        { name: 'Staging',     value: 'appdev.filespin.io' },
+        { name: 'Development (appdev)', value: 'appdev.filespin.io' },
       ],
       default: 'app.filespin.io',
       description: 'Select your FileSpin environment',

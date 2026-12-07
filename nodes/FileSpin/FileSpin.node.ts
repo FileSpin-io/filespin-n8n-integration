@@ -9,11 +9,31 @@
  */
 
 import {
+  IDataObject,
   IExecuteFunctions,
+  NodeOperationError,
+  ILoadOptionsFunctions,
   INodeExecutionData,
+  INodePropertyOptions,
   INodeType,
   INodeTypeDescription,
 } from 'n8n-workflow';
+
+import {
+  buildFileRequestBody,
+  buildShareCreateBody,
+  buildShareUpdateBody,
+  cdnUrlFor,
+  errorStatus,
+  fileSpinBaseUrl,
+  fileSpinRequest,
+  filterSharesByTitle,
+  flattenFileRequest,
+  flattenShare,
+  sharesWithUrls,
+  toList,
+  unwrap,
+} from './GenericFunctions';
 
 /**
  * Build a multipart/form-data body from fields without external dependencies.
@@ -89,6 +109,7 @@ export class FileSpin implements INodeType {
           { name: 'Asset',      value: 'asset' },
           { name: 'Addon',      value: 'addon' },
           { name: 'Collection', value: 'collection' },
+          { name: 'File Request', value: 'fileRequest' },
           { name: 'Share',      value: 'share' },
         ],
         default: 'asset',
@@ -154,9 +175,30 @@ export class FileSpin implements INodeType {
         noDataExpression: true,
         displayOptions: { show: { resource: ['share'] } },
         options: [
-          { name: 'Create Share Page', value: 'createSharePage', description: 'Create a branded share page', action: 'Create share page' },
+          { name: 'Add Assets',        value: 'addAssets',       description: 'Add assets to a share page (assets already in it are skipped)', action: 'Add assets to share' },
+          { name: 'Create Share Page', value: 'createSharePage', description: 'Create a branded share page (gallery); it can be empty', action: 'Create share page' },
+          { name: 'Find',              value: 'find',            description: 'Find share pages by title or recipient email', action: 'Find share' },
+          { name: 'Find or Create',    value: 'findOrCreate',    description: 'Find the share with this exact title, or create it', action: 'Find or create share' },
+          { name: 'Get',               value: 'get',             description: 'Get a share page: link, settings, recipients, assets', action: 'Get share' },
+          { name: 'Get Analytics',     value: 'getAnalytics',    description: 'Views and downloads of a share page', action: 'Get share analytics' },
+          { name: 'Update',            value: 'update',          description: 'Release originals, set expiry, title or access code, email the link', action: 'Update share' },
         ],
         default: 'createSharePage',
+      },
+
+      // ── File request operations ──
+      {
+        displayName: 'Operation',
+        name: 'operation',
+        type: 'options',
+        noDataExpression: true,
+        displayOptions: { show: { resource: ['fileRequest'] } },
+        options: [
+          { name: 'Add Recipients', value: 'addRecipients', description: 'Invite people; each gets their own upload link by email', action: 'Add file request recipients' },
+          { name: 'Create',         value: 'create',        description: 'Ask people for files with an upload link', action: 'Create file request' },
+          { name: 'Get',            value: 'get',           description: 'Get a file request: title, link, deadline, counts', action: 'Get file request' },
+        ],
+        default: 'create',
       },
 
       // ============================================================
@@ -263,6 +305,14 @@ export class FileSpin implements INodeType {
         default: 'APPEND',
         displayOptions: { show: { resource: ['asset'], operation: ['updateMetadata'] } },
         description: 'APPEND adds/updates only specified fields. REPLACE overwrites all custom data.',
+      },
+      {
+        displayName: 'Data Schema ID',
+        name: 'metadataSchemaId',
+        type: 'number',
+        default: 0,
+        displayOptions: { show: { resource: ['asset'], operation: ['updateMetadata'] } },
+        description: 'Optional. Leave 0 to keep the asset\'s current schema.',
       },
       {
         displayName: 'Metadata Fields',
@@ -496,6 +546,14 @@ export class FileSpin implements INodeType {
         displayOptions: { show: { resource: ['collection'], operation: ['addAssets'] } },
       },
       {
+        displayName: 'Asset IDs',
+        name: 'collectionAssetIds',
+        type: 'string',
+        default: '',
+        displayOptions: { show: { resource: ['collection'], operation: ['create'] } },
+        description: 'Optional. Comma-separated asset IDs to put in the collection now.',
+      },
+      {
         displayName: 'Enable Group Access',
         name: 'groupAccess',
         type: 'boolean',
@@ -538,23 +596,39 @@ export class FileSpin implements INodeType {
         name: 'shareAssetIds',
         type: 'string',
         default: '',
-        required: true,
-        displayOptions: { show: { resource: ['share'], operation: ['createSharePage'] } },
-        description: 'Comma-separated asset IDs to share',
+        displayOptions: { show: { resource: ['share'], operation: ['createSharePage', 'findOrCreate'] } },
+        description: 'Comma-separated asset IDs (at most 300). Can be empty: create the share before the event and add photos later with Add Assets.',
+      },
+      {
+        displayName: 'Share Template Name or ID',
+        name: 'shareTemplateId',
+        type: 'options',
+        typeOptions: { loadOptionsMethod: 'getShareTemplates' },
+        default: '',
+        displayOptions: { show: { resource: ['share'], operation: ['createSharePage', 'findOrCreate'] } },
+        description: 'Branding, download and expiry settings from one of your share templates, e.g. one per ticket tier. Choose from the list, or specify an ID using an <a href="https://docs.n8n.io/code/expressions/">expression</a>.',
+      },
+      {
+        displayName: 'Watermark Previews and Downloads',
+        name: 'shareWatermark',
+        type: 'boolean',
+        default: false,
+        displayOptions: { show: { resource: ['share'], operation: ['createSharePage', 'findOrCreate'] } },
+        description: 'Whether people see and download only watermarked images and video (the Review & Approve settings). Use Update with Release Originals later, e.g. after payment.',
       },
       {
         displayName: 'Page Title',
         name: 'shareTitle',
         type: 'string',
         default: '',
-        displayOptions: { show: { resource: ['share'], operation: ['createSharePage'] } },
+        displayOptions: { show: { resource: ['share'], operation: ['createSharePage', 'findOrCreate'] } },
       },
       {
         displayName: 'Email To',
         name: 'shareEmailTo',
         type: 'string',
         default: '',
-        displayOptions: { show: { resource: ['share'], operation: ['createSharePage'] } },
+        displayOptions: { show: { resource: ['share'], operation: ['createSharePage', 'findOrCreate'] } },
         description: 'Comma-separated email addresses to notify',
       },
       {
@@ -567,16 +641,18 @@ export class FileSpin implements INodeType {
           { name: '1 Month', value: 'MONTH' },
           { name: '1 Year',  value: 'YEAR' },
           { name: 'Never',   value: 'MAX' },
+          { name: 'Template Default', value: '' },
         ],
         default: 'WEEK',
-        displayOptions: { show: { resource: ['share'], operation: ['createSharePage'] } },
+        description: 'Pick Template Default to use the share template\'s expiry (1 Month without a template)',
+        displayOptions: { show: { resource: ['share'], operation: ['createSharePage', 'findOrCreate'] } },
       },
       {
         displayName: 'Description',
         name: 'shareDescription',
         type: 'string',
         default: '',
-        displayOptions: { show: { resource: ['share'], operation: ['createSharePage'] } },
+        displayOptions: { show: { resource: ['share'], operation: ['createSharePage', 'findOrCreate'] } },
         description: 'Optional description for the share page',
       },
       {
@@ -584,7 +660,7 @@ export class FileSpin implements INodeType {
         name: 'sharePassword',
         type: 'string',
         default: '',
-        displayOptions: { show: { resource: ['share'], operation: ['createSharePage'] } },
+        displayOptions: { show: { resource: ['share'], operation: ['createSharePage', 'findOrCreate'] } },
         description: 'Optional password to protect the share page',
       },
       {
@@ -592,7 +668,7 @@ export class FileSpin implements INodeType {
         name: 'shareIncludeOriginal',
         type: 'boolean',
         default: false,
-        displayOptions: { show: { resource: ['share'], operation: ['createSharePage'] } },
+        displayOptions: { show: { resource: ['share'], operation: ['createSharePage', 'findOrCreate'] } },
         description: 'Allow recipients to download the original high-resolution files',
       },
       {
@@ -600,7 +676,7 @@ export class FileSpin implements INodeType {
         name: 'shareEnableOdi',
         type: 'boolean',
         default: true,
-        displayOptions: { show: { resource: ['share'], operation: ['createSharePage'] } },
+        displayOptions: { show: { resource: ['share'], operation: ['createSharePage', 'findOrCreate'] } },
         description: 'Allow recipients to download custom-sized image versions (social media presets, custom dimensions)',
       },
       {
@@ -608,7 +684,7 @@ export class FileSpin implements INodeType {
         name: 'shareVideoTranscodes',
         type: 'string',
         default: '',
-        displayOptions: { show: { resource: ['share'], operation: ['createSharePage'] } },
+        displayOptions: { show: { resource: ['share'], operation: ['createSharePage', 'findOrCreate'] } },
         description: 'Comma-separated video presets: 480p-video, 720p-video, 1080p-video (leave empty for no video downloads)',
       },
       {
@@ -616,7 +692,7 @@ export class FileSpin implements INodeType {
         name: 'shareBrandingPrimaryColor',
         type: 'string',
         default: '',
-        displayOptions: { show: { resource: ['share'], operation: ['createSharePage'] } },
+        displayOptions: { show: { resource: ['share'], operation: ['createSharePage', 'findOrCreate'] } },
         description: 'Hex color for primary theme (e.g. #1a73e8)',
       },
       {
@@ -624,7 +700,7 @@ export class FileSpin implements INodeType {
         name: 'shareBrandingBgColor',
         type: 'string',
         default: '',
-        displayOptions: { show: { resource: ['share'], operation: ['createSharePage'] } },
+        displayOptions: { show: { resource: ['share'], operation: ['createSharePage', 'findOrCreate'] } },
         description: 'Hex color for page background (e.g. #ffffff)',
       },
       {
@@ -632,7 +708,7 @@ export class FileSpin implements INodeType {
         name: 'shareBrandingLogoAssetId',
         type: 'string',
         default: '',
-        displayOptions: { show: { resource: ['share'], operation: ['createSharePage'] } },
+        displayOptions: { show: { resource: ['share'], operation: ['createSharePage', 'findOrCreate'] } },
         description: 'FileSpin asset ID of the logo image to display on the share page',
       },
       {
@@ -640,7 +716,7 @@ export class FileSpin implements INodeType {
         name: 'shareAllowFeedback',
         type: 'boolean',
         default: false,
-        displayOptions: { show: { resource: ['share'], operation: ['createSharePage'] } },
+        displayOptions: { show: { resource: ['share'], operation: ['createSharePage', 'findOrCreate'] } },
         description: 'Allow recipients to leave comments on assets',
       },
       {
@@ -648,8 +724,211 @@ export class FileSpin implements INodeType {
         name: 'shareAllowApproval',
         type: 'boolean',
         default: false,
-        displayOptions: { show: { resource: ['share'], operation: ['createSharePage'] } },
+        displayOptions: { show: { resource: ['share'], operation: ['createSharePage', 'findOrCreate'] } },
         description: 'Allow recipients to approve or reject individual assets',
+      },
+
+      // --- Share: pick a share (get, add assets, update, analytics) ---
+      {
+        displayName: 'Share Name or ID',
+        name: 'shareId',
+        type: 'options',
+        typeOptions: { loadOptionsMethod: 'getShares' },
+        default: '',
+        required: true,
+        displayOptions: { show: { resource: ['share'], operation: ['get', 'addAssets', 'update', 'getAnalytics'] } },
+        description: 'Pick a share, or map a Share ID from Find. Choose from the list, or specify an ID using an <a href="https://docs.n8n.io/code/expressions/">expression</a>.',
+      },
+      {
+        displayName: 'Asset IDs',
+        name: 'shareAddAssetIds',
+        type: 'string',
+        default: '',
+        required: true,
+        displayOptions: { show: { resource: ['share'], operation: ['addAssets'] } },
+        description: 'Comma-separated asset IDs to add. A share holds at most 300 assets.',
+      },
+
+      // --- Share: Find ---
+      {
+        displayName: 'Title',
+        name: 'findShareTitle',
+        type: 'string',
+        default: '',
+        displayOptions: { show: { resource: ['share'], operation: ['find'] } },
+        description: 'Use a fixed pattern such as "Summit 2026 - VIP" so each event and ticket type can be found again',
+      },
+      {
+        displayName: 'Exact Title Only',
+        name: 'findShareExact',
+        type: 'boolean',
+        default: true,
+        displayOptions: { show: { resource: ['share'], operation: ['find'] } },
+        description: 'Whether only exact title matches are returned (case is ignored), so "Summit 2026 - VIP" does not match "Summit 2026 - VIP backstage"',
+      },
+      {
+        displayName: 'Recipient Email',
+        name: 'findShareSharedWith',
+        type: 'string',
+        default: '',
+        displayOptions: { show: { resource: ['share'], operation: ['find'] } },
+        description: 'Only shares sent to this email (partial match)',
+      },
+      {
+        displayName: 'Status',
+        name: 'findShareStatus',
+        type: 'options',
+        options: [
+          { name: 'Any', value: '' },
+          { name: 'Ready', value: 'OK' },
+          { name: 'Being Prepared', value: 'IN_PROGRESS' },
+        ],
+        default: '',
+        displayOptions: { show: { resource: ['share'], operation: ['find'] } },
+      },
+      {
+        displayName: 'Limit',
+        name: 'findShareLimit',
+        type: 'number',
+        typeOptions: { minValue: 1, maxValue: 100 },
+        default: 10,
+        displayOptions: { show: { resource: ['share'], operation: ['find'] } },
+        description: 'Max number of results to return',
+      },
+
+      // --- Share: Update ---
+      {
+        displayName: 'Release Originals',
+        name: 'updateReleaseOriginals',
+        type: 'boolean',
+        default: false,
+        displayOptions: { show: { resource: ['share'], operation: ['update'] } },
+        description: 'Whether to remove the watermark and let people download the original files and clean sizes (e.g. after payment)',
+      },
+      {
+        displayName: 'Update Fields',
+        name: 'shareUpdateFields',
+        type: 'collection',
+        placeholder: 'Add Field',
+        default: {},
+        displayOptions: { show: { resource: ['share'], operation: ['update'] } },
+        options: [
+          { displayName: 'Access Code', name: 'password', type: 'string', typeOptions: { password: true }, default: '', description: 'New code people type to open the share' },
+          { displayName: 'Close the Share', name: 'close', type: 'boolean', default: false, description: 'Whether to retire the share now' },
+          { displayName: 'Description', name: 'description', type: 'string', default: '' },
+          { displayName: 'Email the Link To', name: 'addEmails', type: 'string', default: '', description: 'Comma-separated. Sends the share link to these people.' },
+          { displayName: 'Enable Approval', name: 'allowApproval', type: 'boolean', default: false },
+          { displayName: 'Enable Comments', name: 'allowFeedback', type: 'boolean', default: false },
+          { displayName: 'Expiry Date', name: 'expiry', type: 'dateTime', default: '', description: 'The share closes at the end of this day' },
+          { displayName: 'Title', name: 'title', type: 'string', default: '' },
+          { displayName: 'Watermark Again', name: 'watermark', type: 'boolean', default: false, description: 'Whether to watermark previews and downloads again (the opposite of Release Originals)' },
+        ],
+      },
+
+      // --- Share: Analytics ---
+      {
+        displayName: 'From',
+        name: 'analyticsStart',
+        type: 'dateTime',
+        default: '',
+        displayOptions: { show: { resource: ['share'], operation: ['getAnalytics'] } },
+        description: 'Optional. Count activity from this date.',
+      },
+      {
+        displayName: 'To',
+        name: 'analyticsEnd',
+        type: 'dateTime',
+        default: '',
+        displayOptions: { show: { resource: ['share'], operation: ['getAnalytics'] } },
+        description: 'Optional. Count activity up to this date.',
+      },
+
+      // --- File request: pick one ---
+      {
+        displayName: 'File Request Name or ID',
+        name: 'fileRequestId',
+        type: 'options',
+        typeOptions: { loadOptionsMethod: 'getFileRequests' },
+        default: '',
+        required: true,
+        displayOptions: { show: { resource: ['fileRequest'], operation: ['get', 'addRecipients'] } },
+        description: 'Pick one, or map the file_request_id from the FileSpin Trigger. Choose from the list, or specify an ID using an <a href="https://docs.n8n.io/code/expressions/">expression</a>.',
+      },
+      {
+        displayName: 'Emails',
+        name: 'frEmails',
+        type: 'string',
+        default: '',
+        required: true,
+        displayOptions: { show: { resource: ['fileRequest'], operation: ['addRecipients'] } },
+        description: 'Comma-separated. Each person gets their own upload link by email. People already invited are skipped.',
+      },
+      {
+        displayName: 'Name',
+        name: 'frName',
+        type: 'string',
+        default: '',
+        displayOptions: { show: { resource: ['fileRequest'], operation: ['addRecipients'] } },
+        description: 'Used when adding one person',
+      },
+      {
+        displayName: 'Company',
+        name: 'frCompany',
+        type: 'string',
+        default: '',
+        displayOptions: { show: { resource: ['fileRequest'], operation: ['addRecipients'] } },
+        description: 'Used when adding one person',
+      },
+
+      // --- File request: Create ---
+      {
+        displayName: 'Title',
+        name: 'frTitle',
+        type: 'string',
+        default: '',
+        required: true,
+        displayOptions: { show: { resource: ['fileRequest'], operation: ['create'] } },
+        description: 'Shown to senders, e.g. "Summit 2027 - Photos"',
+      },
+      {
+        displayName: 'Preset',
+        name: 'frPresetId',
+        type: 'options',
+        options: [
+          { name: 'None', value: '' },
+          { name: 'Documents', value: 'documents' },
+          { name: 'Event Coverage (Photographers, Videographers)', value: 'event-coverage' },
+          { name: 'Headshot', value: 'headshot' },
+          { name: 'Logos (Sponsors, Exhibitors)', value: 'logos' },
+          { name: 'Photos', value: 'photos' },
+          { name: 'Speaker Kit (Headshot, Bio, Slides)', value: 'speaker-kit' },
+          { name: 'Video Clips', value: 'video-clips' },
+        ],
+        default: '',
+        displayOptions: { show: { resource: ['fileRequest'], operation: ['create'] } },
+        description: 'Built-in settings for common requests. Ignored when a template is picked.',
+      },
+      {
+        displayName: 'Options',
+        name: 'frOptions',
+        type: 'collection',
+        placeholder: 'Add Option',
+        default: {},
+        displayOptions: { show: { resource: ['fileRequest'], operation: ['create'] } },
+        options: [
+          { displayName: 'Access Code', name: 'accessCode', type: 'string', typeOptions: { password: true }, default: '', description: 'Open link only, 8-128 characters' },
+          { displayName: 'Branding Name or ID', name: 'brandingTemplateId', type: 'options', typeOptions: { loadOptionsMethod: 'getShareTemplates' }, default: '', description: 'Share template whose look the upload page uses. Choose from the list, or specify an ID using an <a href="https://docs.n8n.io/code/expressions/">expression</a>.' },
+          { displayName: 'Due Date', name: 'dueOn', type: 'dateTime', default: '', description: 'Deadline shown to senders and used for reminders' },
+          { displayName: 'Invite Emails', name: 'inviteEmails', type: 'string', default: '', description: 'Comma-separated. Each person gets a personal upload link by email.' },
+          { displayName: 'Link Expires In (Days)', name: 'expiresInDays', type: 'number', typeOptions: { minValue: 1, maxValue: 365 }, default: 30 },
+          { displayName: 'Message', name: 'message', type: 'string', typeOptions: { rows: 3 }, default: '', description: 'What to send and how' },
+          { displayName: 'Open Link', name: 'openLink', type: 'boolean', default: true, description: 'Whether anyone with the link can upload. Default: on, unless you invite people.' },
+          { displayName: 'Review Files First', name: 'reviewRequired', type: 'boolean', default: true, description: 'Whether files wait for your approval' },
+          { displayName: 'Save to Collection Name or ID', name: 'collectionId', type: 'options', typeOptions: { loadOptionsMethod: 'getCollections' }, default: '', description: 'Approved files go here. Empty makes a new collection. Choose from the list, or specify an ID using an <a href="https://docs.n8n.io/code/expressions/">expression</a>.' },
+          { displayName: 'Template Name or ID', name: 'templateId', type: 'options', typeOptions: { loadOptionsMethod: 'getFileRequestTemplates' }, default: '', description: 'One of your saved file request templates. Choose from the list, or specify an ID using an <a href="https://docs.n8n.io/code/expressions/">expression</a>.' },
+          { displayName: 'Unique Key', name: 'idempotencyKey', type: 'string', default: '', description: 'Map an ID from the trigger (e.g. the event ID + "-photos") so a re-run returns the first request instead of making a second one' },
+          { displayName: 'Verify Sender Email', name: 'verifyEmail', type: 'boolean', default: false, description: 'Whether open-link senders confirm their email with a code first' },
+        ],
       },
 
       // --- Addon: Asset ID (shared by most addon operations, except searchByFace which uses binary input) ---
@@ -675,11 +954,19 @@ export class FileSpin implements INodeType {
         type: 'options',
         options: [
           { name: 'New Asset (returns new_asset_id for next steps)', value: 'add_new_asset' },
-          { name: 'Return image only (no new asset)', value: 'return_image' },
+          { name: 'Conversion of the Original Asset', value: 'add_conversion' },
         ],
         default: 'add_new_asset',
         displayOptions: { show: { resource: ['addon'], operation: ['removeBackground'] } },
-        description: 'New Asset creates a separate bg-removed asset and returns new_asset_id for workflows',
+        description: 'Where to save the result. Both use AI credits; the result is always kept.',
+      },
+      {
+        displayName: 'Conversion Name',
+        name: 'bgConversionName',
+        type: 'string',
+        default: 'bg_removed',
+        displayOptions: { show: { resource: ['addon'], operation: ['removeBackground'], bgSaveResultAs: ['add_conversion'] } },
+        description: 'Name of the saved version, e.g. bg_removed',
       },
       {
         displayName: 'Inherit Metadata',
@@ -745,19 +1032,50 @@ export class FileSpin implements INodeType {
     ],
   };
 
+  methods = {
+    loadOptions: {
+      async getShares(this: ILoadOptionsFunctions): Promise<INodePropertyOptions[]> {
+        const baseUrl = await fileSpinBaseUrl(this);
+        const { shares } = sharesWithUrls(await fileSpinRequest.call(this, {
+          method: 'POST', url: `${baseUrl}/assetshares`, body: { limit: 100 }, json: true,
+        }));
+        return shares.map((s) => ({ name: String(s.title || s.id), value: String(s.id) }));
+      },
+      async getShareTemplates(this: ILoadOptionsFunctions): Promise<INodePropertyOptions[]> {
+        const baseUrl = await fileSpinBaseUrl(this);
+        const data = unwrap(await fileSpinRequest.call(this, { method: 'GET', url: `${baseUrl}/sharetemplates`, json: true })) || {};
+        return [{ name: '— None —', value: '' }].concat(
+          (data.templates || []).map((t: IDataObject) => ({ name: String(t.name), value: String(t.template_id) })));
+      },
+      async getFileRequests(this: ILoadOptionsFunctions): Promise<INodePropertyOptions[]> {
+        const baseUrl = await fileSpinBaseUrl(this);
+        const data = unwrap(await fileSpinRequest.call(this, { method: 'GET', url: `${baseUrl}/file_requests`, qs: { limit: 100 }, json: true })) || {};
+        return (data.file_requests || []).map((f: IDataObject) => ({ name: String(f.title), value: String(f.id) }));
+      },
+      async getFileRequestTemplates(this: ILoadOptionsFunctions): Promise<INodePropertyOptions[]> {
+        const baseUrl = await fileSpinBaseUrl(this);
+        const data = unwrap(await fileSpinRequest.call(this, { method: 'GET', url: `${baseUrl}/file_request_templates`, json: true })) || {};
+        return (data.templates || []).map((t: IDataObject) => ({ name: String(t.name), value: String(t.template_id) }));
+      },
+      async getCollections(this: ILoadOptionsFunctions): Promise<INodePropertyOptions[]> {
+        const baseUrl = await fileSpinBaseUrl(this);
+        const data = unwrap(await fileSpinRequest.call(this, {
+          method: 'POST', url: `${baseUrl}/collections`, body: { keyword: '', limit: 100 }, json: true,
+        })) || {};
+        return (data.collections || []).map((c: IDataObject) => ({ name: String(c.name), value: String(c.id) }));
+      },
+    },
+  };
+
   async execute(this: IExecuteFunctions): Promise<INodeExecutionData[][]> {
     const items = this.getInputData();
     const returnData: INodeExecutionData[] = [];
 
-    const credentials = await this.getCredentials('fileSpinOAuth2Api');
-    const domain = (credentials.domain as string) || 'appdev.filespin.io';
-    const baseUrl = `https://${domain}/api/v1`;
-    const cdnUrl = domain.includes('appdev') ? 'https://devcdn.filespin.io' : 'https://cdn.filespin.io';
-
-    // Force Bearer token in Authorization header (not query param)
-    const oAuth2Options = { tokenType: 'Bearer' };
+    const baseUrl = await fileSpinBaseUrl(this);
+    const cdnUrl = cdnUrlFor(baseUrl);
 
     for (let i = 0; i < items.length; i++) {
+     try {
       const resource  = this.getNodeParameter('resource', i) as string;
       const operation = this.getNodeParameter('operation', i) as string;
 
@@ -791,12 +1109,12 @@ export class FileSpin implements INodeType {
           const body: Record<string, unknown> = { name: filename, key: url };
           if (Object.keys(data).length > 0) body.data = data;
 
-          responseData = await this.helpers.httpRequestWithAuthentication.call(this, 'fileSpinOAuth2Api', {
+          responseData = await fileSpinRequest.call(this, {
             method: 'POST',
             url: `${baseUrl}/assets/new/content/original/external`,
             body,
             json: true,
-          }, { oauth2: oAuth2Options });
+          });
         }
 
         else if (operation === 'uploadFile') {
@@ -813,21 +1131,25 @@ export class FileSpin implements INodeType {
             contentType: binaryData.mimeType || 'application/octet-stream',
           }]);
 
-          responseData = await this.helpers.httpRequestWithAuthentication.call(this, 'fileSpinOAuth2Api', {
+          responseData = await fileSpinRequest.call(this, {
             method: 'POST',
             url: `${baseUrl}/assets/new/content/original/upload`,
             body: upload.body,
             headers: { 'Content-Type': upload.contentType },
-          }, { oauth2: oAuth2Options });
+            json: true,
+          });
+          // The reply is {files: [{id, name, size, ...}]}: output the one file.
+          const files = responseData && Array.isArray(responseData.files) ? responseData.files : [];
+          responseData = { status: 'OK', ...(files[0] || responseData || {}) };
         }
 
         else if (operation === 'getInfo') {
           const assetId = this.getNodeParameter('assetId', i) as string;
-          responseData = await this.helpers.httpRequestWithAuthentication.call(this, 'fileSpinOAuth2Api', {
+          responseData = await fileSpinRequest.call(this, {
             method: 'GET',
             url: `${baseUrl}/assets/${assetId}/data`,
             json: true,
-          }, { oauth2: oAuth2Options });
+          });
         }
 
         else if (operation === 'updateMetadata') {
@@ -848,17 +1170,27 @@ export class FileSpin implements INodeType {
               const customObj = JSON.parse(customJsonStr);
               Object.assign(data, customObj);
             } catch (e) {
-              // ignore invalid JSON
+              throw new NodeOperationError(this.getNode(), 'Additional Fields (JSON) is not valid JSON', { itemIndex: i });
             }
           }
+          // data_schema_id only when set: sending 0 is rejected by FileSpin.
+          const schemaId = this.getNodeParameter('metadataSchemaId', i, 0) as number;
+          const metaBody: IDataObject = { mode, data };
+          if (schemaId && schemaId > 0) metaBody.data_schema_id = schemaId;
 
-          responseData = await this.helpers.httpRequestWithAuthentication.call(this, 'fileSpinOAuth2Api', {
+          responseData = await fileSpinRequest.call(this, {
             method: 'POST',
             url: `${baseUrl}/assets/${assetId}/data/update`,
-            body: { mode, data },
+            body: metaBody,
             json: true,
-          }, { oauth2: oAuth2Options });
-          responseData = { status: 200, message: responseData, assetId };
+          });
+          const r = responseData && typeof responseData === 'object' ? responseData : {};
+          responseData = {
+            status: 200,
+            message: r.message || (typeof responseData === 'string' ? responseData : 'Asset Data updated'),
+            metadata_revision: r.metadata_revision,
+            assetId,
+          };
         }
 
         else if (operation === 'generateMarketplace') {
@@ -866,11 +1198,11 @@ export class FileSpin implements INodeType {
           const preset  = this.getNodeParameter('preset', i) as string;
 
           // Verify asset exists
-          const assetData = await this.helpers.httpRequestWithAuthentication.call(this, 'fileSpinOAuth2Api', {
+          const assetData = await fileSpinRequest.call(this, {
             method: 'GET',
             url: `${baseUrl}/assets/${assetId}/data`,
             json: true,
-          }, { oauth2: oAuth2Options });
+          });
 
           let w: number, h: number, fmt: string;
           if (preset !== 'custom' && PRESETS[preset]) {
@@ -897,11 +1229,11 @@ export class FileSpin implements INodeType {
           const fmt     = this.getNodeParameter('socialKitFormat', i, 'jpg') as string;
 
           // Verify asset exists and get name/status
-          const assetData = await this.helpers.httpRequestWithAuthentication.call(this, 'fileSpinOAuth2Api', {
+          const assetData = await fileSpinRequest.call(this, {
             method: 'GET',
             url: `${baseUrl}/assets/${assetId}/data`,
             json: true,
-          }, { oauth2: oAuth2Options }) as Record<string, unknown>;
+          }) as Record<string, unknown>;
 
           // Build CDN URLs matching Make.com output field names (camelCase)
           responseData = {
@@ -924,13 +1256,15 @@ export class FileSpin implements INodeType {
           const key      = this.getNodeParameter('key', i) as string;
           const delivery = this.getNodeParameter('delivery', i) as string;
           // API returns plain text URL, not JSON
-          const urlString = await this.helpers.httpRequestWithAuthentication.call(this, 'fileSpinOAuth2Api', {
+          const urlString = await fileSpinRequest.call(this, {
             method: 'GET',
             url: `${baseUrl}/assets/${assetId}/get_link`,
             qs: { key, delivery },
             json: false,
-          }, { oauth2: oAuth2Options }) as string;
-          responseData = { url: (typeof urlString === 'string' ? urlString.trim() : String(urlString)), assetId, key };
+          }) as string;
+          // FileSpin answers with the URL as plain text (sometimes JSON-quoted).
+          const text = typeof urlString === 'string' ? urlString : JSON.stringify(urlString);
+          responseData = { url: text.trim().replace(/^"|"$/g, ''), assetId, key };
         }
 
         else if (operation === 'search') {
@@ -977,12 +1311,12 @@ export class FileSpin implements INodeType {
             }
           }
 
-          responseData = await this.helpers.httpRequestWithAuthentication.call(this, 'fileSpinOAuth2Api', {
+          responseData = await fileSpinRequest.call(this, {
             method: 'POST',
             url: `${baseUrl}/assets/search`,
             body,
             json: true,
-          }, { oauth2: oAuth2Options });
+          });
         }
 
       }
@@ -994,39 +1328,47 @@ export class FileSpin implements INodeType {
           const name  = this.getNodeParameter('collectionName', i) as string;
           const desc  = this.getNodeParameter('collectionDescription', i, '') as string;
           const groupAccess = this.getNodeParameter('groupAccess', i, false) as boolean;
-          const body: Record<string, unknown> = { name };
-          if (desc) body.description = desc;
-          if (groupAccess) body.group_access = groupAccess;
-          responseData = await this.helpers.httpRequestWithAuthentication.call(this, 'fileSpinOAuth2Api', {
+          // FileSpin needs "assets" (an empty list is fine).
+          const body: Record<string, unknown> = {
+            name,
+            description: desc || '',
+            assets: toList(this.getNodeParameter('collectionAssetIds', i, '') as string),
+            group_access: groupAccess,
+          };
+          const created = unwrap(await fileSpinRequest.call(this, {
             method: 'POST',
             url: `${baseUrl}/collection`,
             body,
             json: true,
-          }, { oauth2: oAuth2Options });
+          })) || {};
+          responseData = { ...created, id: created.id !== undefined ? String(created.id) : undefined };
         }
 
         else if (operation === 'addAssets') {
           const collId = this.getNodeParameter('collectionId', i) as string;
           const ids    = this.getNodeParameter('assetIds', i) as string;
           const additions = ids.split(',').map((id: string) => id.trim()).filter(Boolean);
-          responseData = await this.helpers.httpRequestWithAuthentication.call(this, 'fileSpinOAuth2Api', {
+          responseData = await fileSpinRequest.call(this, {
             method: 'PATCH',
             url: `${baseUrl}/collection/${collId}`,
             body: { additions },
             json: true,
-          }, { oauth2: oAuth2Options });
+          });
           responseData = { status: 200, collectionId: collId, message: responseData || 'Assets added' };
         }
 
         else if (operation === 'find') {
           const keyword = this.getNodeParameter('collectionKeyword', i, '') as string;
           const limit   = this.getNodeParameter('collectionLimit', i, 10) as number;
-          responseData = await this.helpers.httpRequestWithAuthentication.call(this, 'fileSpinOAuth2Api', {
+          responseData = await fileSpinRequest.call(this, {
             method: 'POST',
             url: `${baseUrl}/collections`,
-            body: { keyword, limit },
+            body: { keyword, limit: Math.min(limit || 10, 30) },
             json: true,
-          }, { oauth2: oAuth2Options });
+          });
+          // The reply is {status, data: {collections: [...]}}: one item per collection.
+          const found = (unwrap(responseData) || {}).collections || [];
+          responseData = found.map((c: IDataObject) => ({ ...c, id: String(c.id) }));
         }
       }
 
@@ -1036,20 +1378,23 @@ export class FileSpin implements INodeType {
         if (operation === 'removeBackground') {
           const addonAssetId = this.getNodeParameter('addonAssetId', i) as string;
           const saveResultAs = this.getNodeParameter('bgSaveResultAs', i, 'add_new_asset') as string;
-          const inheritMetadata = this.getNodeParameter('bgInheritMetadata', i, true) as boolean;
-          const params: Record<string, string> = {};
-          if (saveResultAs === 'add_new_asset') {
-            params.mode = 'save_image';
-            params.disposition = 'add_new_asset';
-            if (inheritMetadata) params.metadata = 'inherit';
+          const inheritMetadata = saveResultAs === 'add_conversion' ? false : this.getNodeParameter('bgInheritMetadata', i, true) as boolean;
+          // Always save the result: without mode=save_image FileSpin spends an
+          // AI credit and keeps nothing. Old workflows may still hold the
+          // removed "return image only" choice; treat it as a new asset.
+          const disposition = saveResultAs === 'add_conversion' ? 'add_conversion' : 'add_new_asset';
+          const params: Record<string, string> = { mode: 'save_image', disposition };
+          if (disposition === 'add_new_asset' && inheritMetadata) params.metadata = 'inherit';
+          if (disposition === 'add_conversion') {
+            params.conversion_name = (this.getNodeParameter('bgConversionName', i, 'bg_removed') as string) || 'bg_removed';
           }
           const qs = new URLSearchParams(params).toString();
           const bgUrl = qs ? `${baseUrl}/assets/${addonAssetId}/addons/bg_remove?${qs}` : `${baseUrl}/assets/${addonAssetId}/addons/bg_remove`;
-          responseData = await this.helpers.httpRequestWithAuthentication.call(this, 'fileSpinOAuth2Api', {
+          responseData = await fileSpinRequest.call(this, {
             method: 'GET',
             url: bgUrl,
             json: true,
-          }, { oauth2: oAuth2Options });
+          });
           // Pass through full API response so new_asset_id is available for downstream nodes
           if (typeof responseData === 'object' && responseData !== null && !Array.isArray(responseData)) {
             responseData = { ...responseData, assetId: addonAssetId };
@@ -1065,19 +1410,19 @@ export class FileSpin implements INodeType {
           const frBody = { disposition: { update_metadata: updateMetadata } };
 
           try {
-            responseData = await this.helpers.httpRequestWithAuthentication.call(this, 'fileSpinOAuth2Api', {
+            responseData = await fileSpinRequest.call(this, {
               method: 'POST',
               url: frUri,
               body: frBody,
               json: true,
-            }, { oauth2: oAuth2Options });
+            });
             if (typeof responseData === 'object' && responseData !== null) {
               responseData = { assetId: addonAssetId, status: 202, ...responseData };
             } else {
               responseData = { assetId: addonAssetId, status: 202, message: 'Face indexing queued' };
             }
           } catch (error: any) {
-            const statusCode = error.statusCode || error.httpStatusCode || error.response?.status;
+            const statusCode = errorStatus(error);
             if (statusCode === 409) {
               responseData = { assetId: addonAssetId, status: 409, message: 'Faces already indexed for this asset' };
             } else if (statusCode === 500) {
@@ -1098,14 +1443,14 @@ export class FileSpin implements INodeType {
         else if (operation === 'getFaceIndexStatus') {
           const addonAssetId = this.getNodeParameter('addonAssetId', i) as string;
           try {
-            responseData = await this.helpers.httpRequestWithAuthentication.call(this, 'fileSpinOAuth2Api', {
+            responseData = await fileSpinRequest.call(this, {
               method: 'GET',
               url: `${baseUrl}/assets/${addonAssetId}/addons/face_recognition`,
               json: true,
-            }, { oauth2: oAuth2Options });
+            });
             responseData = { assetId: addonAssetId, state: responseData?.state || 'UNKNOWN' };
           } catch (error: any) {
-            const statusCode = error.statusCode || error.httpStatusCode || error.response?.status;
+            const statusCode = errorStatus(error);
             if (statusCode === 500) {
               // Server returns 500 when face indexing is still in progress (returns None to FastAPI)
               responseData = { assetId: addonAssetId, state: 'PROCESSING', message: 'Face indexing still in progress or not yet started' };
@@ -1117,11 +1462,11 @@ export class FileSpin implements INodeType {
 
         else if (operation === 'getAutoTags') {
           const addonAssetId = this.getNodeParameter('addonAssetId', i) as string;
-          responseData = await this.helpers.httpRequestWithAuthentication.call(this, 'fileSpinOAuth2Api', {
+          responseData = await fileSpinRequest.call(this, {
             method: 'GET',
             url: `${baseUrl}/assets/${addonAssetId}/addons/image_analysis`,
             json: true,
-          }, { oauth2: oAuth2Options });
+          });
           responseData = {
             assetId: addonAssetId,
             labelAnnotations: responseData.labelAnnotations || [],
@@ -1149,12 +1494,12 @@ export class FileSpin implements INodeType {
           if (filters) faceFields.push({ name: 'filters', value: filters });
           const faceUpload = buildMultipart(faceFields);
 
-          responseData = await this.helpers.httpRequestWithAuthentication.call(this, 'fileSpinOAuth2Api', {
+          responseData = await fileSpinRequest.call(this, {
             method: 'POST',
             url: `${baseUrl}/ml/people/facesearch`,
             body: faceUpload.body,
             headers: { 'Content-Type': faceUpload.contentType },
-          }, { oauth2: oAuth2Options });
+          });
 
           responseData = {
             matches: responseData?.data?.matches || [],
@@ -1169,81 +1514,212 @@ export class FileSpin implements INodeType {
 
       // ─── SHARE operations ───
       else if (resource === 'share') {
-        if (operation === 'createSharePage') {
-          const assetIdsStr = this.getNodeParameter('shareAssetIds', i) as string;
-          const fileIds = assetIdsStr.split(',').map((id: string) => id.trim()).filter(Boolean);
-          const title = this.getNodeParameter('shareTitle', i, '') as string;
-          const emailTo = this.getNodeParameter('shareEmailTo', i, '') as string;
-          const expiry = this.getNodeParameter('shareExpiry', i, 'WEEK') as string;
-          const description = this.getNodeParameter('shareDescription', i, '') as string;
-          const password = this.getNodeParameter('sharePassword', i, '') as string;
-          const includeOriginal = this.getNodeParameter('shareIncludeOriginal', i, false) as boolean;
-          const enableOdi = this.getNodeParameter('shareEnableOdi', i, true) as boolean;
-          const videoTranscodesStr = this.getNodeParameter('shareVideoTranscodes', i, '') as string;
-          const brandingPrimaryColor = this.getNodeParameter('shareBrandingPrimaryColor', i, '') as string;
-          const brandingBgColor = this.getNodeParameter('shareBrandingBgColor', i, '') as string;
-          const brandingLogoAssetId = this.getNodeParameter('shareBrandingLogoAssetId', i, '') as string;
-          const allowFeedback = this.getNodeParameter('shareAllowFeedback', i, false) as boolean;
-          const allowApproval = this.getNodeParameter('shareAllowApproval', i, false) as boolean;
-
-          // Build access control
-          const accessControl: Record<string, string> = { expiry };
-          if (password) accessControl.password = password;
-
-          // Build download options (match Make.com structure exactly)
-          const downloadOptions: Record<string, unknown> = {
-            include_original: includeOriginal,
-            image: { odi: { enabled: enableOdi } },
-            document: ['original'],
-          };
-          if (videoTranscodesStr) {
-            downloadOptions.video = videoTranscodesStr.split(',').map((v: string) => v.trim()).filter(Boolean);
-          }
-
-          // Build branding
-          const branding: Record<string, string> = {};
-          if (brandingPrimaryColor) branding.primary_color = brandingPrimaryColor;
-          if (brandingBgColor) branding.background_color = brandingBgColor;
-          if (brandingLogoAssetId) {
-            branding.logo_source = 'asset';
-            branding.logo_asset_id = brandingLogoAssetId;
-          }
-
-          const body: Record<string, unknown> = {
-            file_ids: fileIds,
-            title,
-            description: description || undefined,
-            access_control: accessControl,
-            download_options: downloadOptions,
-            allow_feedback: allowFeedback,
-            allow_approval: allowApproval,
-          };
-          if (emailTo) {
-            body.email_to = emailTo.split(',').map((e: string) => e.trim()).filter(Boolean);
-          }
-          if (Object.keys(branding).length > 0) body.branding = branding;
-
-          responseData = await this.helpers.httpRequestWithAuthentication.call(this, 'fileSpinOAuth2Api', {
+        const shareCreateInput = () => ({
+          assetIds: this.getNodeParameter('shareAssetIds', i, '') as string,
+          templateId: this.getNodeParameter('shareTemplateId', i, '') as string,
+          title: this.getNodeParameter('shareTitle', i, '') as string,
+          description: this.getNodeParameter('shareDescription', i, '') as string,
+          watermark: this.getNodeParameter('shareWatermark', i, false) as boolean,
+          emailTo: this.getNodeParameter('shareEmailTo', i, '') as string,
+          expiry: this.getNodeParameter('shareExpiry', i, 'WEEK') as string,
+          password: this.getNodeParameter('sharePassword', i, '') as string,
+          includeOriginal: this.getNodeParameter('shareIncludeOriginal', i, false) as boolean,
+          enableOdi: this.getNodeParameter('shareEnableOdi', i, true) as boolean,
+          videoTranscodes: this.getNodeParameter('shareVideoTranscodes', i, '') as string,
+          brandingPrimaryColor: this.getNodeParameter('shareBrandingPrimaryColor', i, '') as string,
+          brandingBgColor: this.getNodeParameter('shareBrandingBgColor', i, '') as string,
+          brandingLogoAssetId: this.getNodeParameter('shareBrandingLogoAssetId', i, '') as string,
+          allowFeedback: this.getNodeParameter('shareAllowFeedback', i, false) as boolean,
+          allowApproval: this.getNodeParameter('shareAllowApproval', i, false) as boolean,
+        });
+        const createShare = async (): Promise<IDataObject> => {
+          const created = await fileSpinRequest.call(this, {
             method: 'PUT',
             url: `${baseUrl}/assetshare`,
-            body,
+            body: buildShareCreateBody(shareCreateInput()),
             json: true,
-          }, { oauth2: oAuth2Options });
-          // Normalize response for downstream: url or share_url, share_id or id
-          if (responseData && typeof responseData === 'object') {
-            const r = responseData as Record<string, unknown>;
-            if (r.share_url && !r.url) r.url = r.share_url;
-            if (r.share_id && !r.id) r.id = r.share_id;
+          });
+          // The API returns `url`; `share_url` is kept for older workflows.
+          return { ...(created || {}), share_url: created?.url };
+        };
+        const searchShares = async (body: IDataObject) => sharesWithUrls(await fileSpinRequest.call(this, {
+          method: 'POST', url: `${baseUrl}/assetshares`, body, json: true,
+        }));
+        const getShare = async (id: string) => {
+          const { baseURL } = await searchShares({ limit: 1 });
+          // Singular /assetshare/{id}: the plural path does not return JSON.
+          const raw = await fileSpinRequest.call(this, { method: 'GET', url: `${baseUrl}/assetshare/${id}`, json: true });
+          return flattenShare(raw, baseURL);
+        };
+
+        if (operation === 'createSharePage') {
+          responseData = await createShare();
+        }
+
+        else if (operation === 'find') {
+          const title = this.getNodeParameter('findShareTitle', i, '') as string;
+          const exact = this.getNodeParameter('findShareExact', i, true) as boolean;
+          const limit = Math.min(this.getNodeParameter('findShareLimit', i, 10) as number || 10, 100);
+          const body: IDataObject = { limit: title ? 100 : limit };
+          if (title) body.keyword = title;
+          const sharedWith = this.getNodeParameter('findShareSharedWith', i, '') as string;
+          const status = this.getNodeParameter('findShareStatus', i, '') as string;
+          if (sharedWith) body.shared_with = sharedWith;
+          if (status) body.status = status;
+          const { shares } = await searchShares(body);
+          responseData = filterSharesByTitle(shares, title, exact).slice(0, limit);
+        }
+
+        else if (operation === 'findOrCreate') {
+          const title = this.getNodeParameter('shareTitle', i, '') as string;
+          if (!title) throw new NodeOperationError(this.getNode(), 'Find or Create needs a Page Title', { itemIndex: i });
+          const { shares } = await searchShares({ keyword: title, limit: 100 });
+          const match = filterSharesByTitle(shares, title, true)[0];
+          if (match) {
+            responseData = { ...(await getShare(String(match.id))), created: false };
+          } else {
+            const created = await createShare();
+            responseData = { ...(await getShare(String(created.id))), created: true };
           }
+        }
+
+        else if (operation === 'get') {
+          responseData = await getShare(this.getNodeParameter('shareId', i) as string);
+        }
+
+        else if (operation === 'addAssets') {
+          const shareId = this.getNodeParameter('shareId', i) as string;
+          const assetIds = toList(this.getNodeParameter('shareAddAssetIds', i) as string);
+          if (!assetIds.length) throw new NodeOperationError(this.getNode(), 'Give at least one asset ID to add', { itemIndex: i });
+          const r = await fileSpinRequest.call(this, {
+            method: 'PATCH', url: `${baseUrl}/assetshare/${shareId}`, body: { file_ids: assetIds }, json: true,
+          });
+          responseData = { shareId, added_asset_ids: assetIds, status: r?.status || 'OK', revision: r?.revision };
+        }
+
+        else if (operation === 'update') {
+          const shareId = this.getNodeParameter('shareId', i) as string;
+          const fields = this.getNodeParameter('shareUpdateFields', i, {}) as IDataObject;
+          const body = buildShareUpdateBody({
+            ...(fields as any),
+            releaseOriginals: this.getNodeParameter('updateReleaseOriginals', i, false) as boolean,
+          });
+          if (!Object.keys(body).length) {
+            throw new NodeOperationError(this.getNode(), 'Nothing to update: turn on Release Originals or add a field', { itemIndex: i });
+          }
+          const r = await fileSpinRequest.call(this, {
+            method: 'PATCH', url: `${baseUrl}/assetshare/${shareId}`, body, json: true,
+          });
+          responseData = { shareId, status: r?.status || 'OK', revision: r?.revision, rejected_recipients: r?.rejected_recipients || [] };
+        }
+
+        else if (operation === 'getAnalytics') {
+          const shareId = this.getNodeParameter('shareId', i) as string;
+          const start = this.getNodeParameter('analyticsStart', i, '') as string;
+          const end = this.getNodeParameter('analyticsEnd', i, '') as string;
+          const qs: IDataObject = {};
+          if (start) qs.start_date = String(start).slice(0, 10);
+          if (end) qs.end_date = String(end).slice(0, 10);
+          const a = unwrap(await fileSpinRequest.call(this, {
+            method: 'GET', url: `${baseUrl}/assetshares/${shareId}/analytics`, qs, json: true,
+          })) || {};
+          const events = a.events_by_type || {};
+          const sum = (o: IDataObject) => Object.values(o || {}).reduce((t: number, v) => t + (Number(v) || 0), 0);
+          responseData = {
+            share_id: a.share_id || shareId,
+            views: events.VIEW || 0,
+            downloads: events.DOWNLOAD || sum(a.downloads_by_key),
+            total_access_count: a.total_access_count || 0,
+            last_accessed_at: a.last_accessed_at || null,
+            events_by_type: events,
+            downloads_by_key: a.downloads_by_key || {},
+            downloads_by_asset_key: a.downloads_by_asset_key || {},
+            recent_activity: a.recent_activity || [],
+          };
+        }
+      }
+
+      // ─── FILE REQUEST operations ───
+      else if (resource === 'fileRequest') {
+        if (operation === 'create') {
+          const o = this.getNodeParameter('frOptions', i, {}) as IDataObject;
+          const body = buildFileRequestBody({
+            ...(o as any),
+            title: this.getNodeParameter('frTitle', i) as string,
+            presetId: this.getNodeParameter('frPresetId', i, '') as string,
+          });
+          const headers: IDataObject = {};
+          // The key makes a re-run return the first request, not a second one.
+          if (o.idempotencyKey) headers['Idempotency-Key'] = String(o.idempotencyKey).slice(0, 128);
+          const fr = await fileSpinRequest.call(this, {
+            method: 'POST', url: `${baseUrl}/file_requests`, body, headers: headers as any, json: true,
+          });
+          let invited: IDataObject | undefined;
+          const emails = toList(o.inviteEmails as string);
+          if (emails.length) {
+            const r = await fileSpinRequest.call(this, {
+              method: 'POST', url: `${baseUrl}/file_requests/${fr.id}/recipients`,
+              body: { recipients: emails.map((email) => ({ email })) }, json: true,
+            });
+            invited = r?.summary || {};
+          }
+          responseData = {
+            ...flattenFileRequest(fr),
+            invited_accepted: invited ? (invited.accepted as number) || 0 : undefined,
+            invited_summary: invited,
+          };
+        }
+
+        else if (operation === 'get') {
+          const id = this.getNodeParameter('fileRequestId', i) as string;
+          responseData = flattenFileRequest(await fileSpinRequest.call(this, {
+            method: 'GET', url: `${baseUrl}/file_requests/${id}`, json: true,
+          }));
+        }
+
+        else if (operation === 'addRecipients') {
+          const id = this.getNodeParameter('fileRequestId', i) as string;
+          const emails = toList(this.getNodeParameter('frEmails', i) as string);
+          if (!emails.length) throw new NodeOperationError(this.getNode(), 'Give at least one email', { itemIndex: i });
+          const name = this.getNodeParameter('frName', i, '') as string;
+          const company = this.getNodeParameter('frCompany', i, '') as string;
+          // Name and company apply to a single person.
+          const recipients = emails.map((email) => {
+            const r: IDataObject = { email };
+            if (emails.length === 1 && name) r.name = name;
+            if (emails.length === 1 && company) r.company = company;
+            return r;
+          });
+          const res = await fileSpinRequest.call(this, {
+            method: 'POST', url: `${baseUrl}/file_requests/${id}/recipients`, body: { recipients }, json: true,
+          }) || {};
+          const summary: IDataObject = res.summary || {};
+          responseData = {
+            file_request_id: id,
+            accepted: summary.accepted || 0,
+            duplicate: summary.duplicate || 0,
+            refused: Object.entries(summary).filter(([k]) => !['accepted', 'duplicate'].includes(k))
+              .reduce((t, [, v]) => t + (Number(v) || 0), 0),
+            summary,
+            results: res.results || [],
+            invites_left_today: res.invites_left_today === undefined ? null : res.invites_left_today,
+          };
         }
       }
 
       // Push result
       if (Array.isArray(responseData)) {
-        returnData.push(...responseData.map((d: any) => ({ json: d })));
+        returnData.push(...responseData.map((d: any) => ({ json: d, pairedItem: { item: i } })));
       } else {
-        returnData.push({ json: responseData || {} });
+        returnData.push({ json: responseData || {}, pairedItem: { item: i } });
       }
+     } catch (error: any) {
+      if (this.continueOnFail()) {
+        returnData.push({ json: { error: error.message, description: error.description }, pairedItem: { item: i } });
+        continue;
+      }
+      throw error;
+     }
     }
 
     return [returnData];

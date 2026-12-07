@@ -29,6 +29,7 @@
   "scripts": {
     "build": "tsc && cp nodes/FileSpin/filespin.svg dist/nodes/FileSpin/",
     "dev": "tsc --watch",
+    "test": "npm run build && node --test test/*.test.js",
     "prepublishOnly": "npm run build"
   },
   "n8n": {
